@@ -1,0 +1,14 @@
+# Nix store outputs
+result
+
+# VM artifacts
+*.qcow2
+*.vmdk
+*.vmx
+
+# Editor artifacts
+*.swp
+*.swo
+
+# Nix flake lock should NOT be ignored
+# flake.lock
