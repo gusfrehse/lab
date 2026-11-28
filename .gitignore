@@ -5,6 +5,7 @@ result
 *.qcow2
 *.vmdk
 *.vmx
+vm-efi-vars.fd
 
 # Editor artifacts
 *.swp

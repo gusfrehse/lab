@@ -1,10 +1,11 @@
 # NixOS Self-Hosting Repository
 
-Reproducible, flake-based NixOS configuration for a home server. Development
-happens on Arch Linux, the result is tested in a QEMU VM, and the same shared
-modules will later be installed on an older physical computer.
+Reproducible, flake-based NixOS configuration for a home server. The result can
+be developed and tested on any system with Nix and QEMU, and the same shared
+modules are used by the physical host and the VM.
 
-No application services are installed in this initial configuration.
+The configuration includes Nginx as a minimal web server and reverse-proxy
+entry point. No application services or reverse-proxy upstreams are configured.
 
 ## Repository structure
 
@@ -30,7 +31,8 @@ No application services are installed in this initial configuration.
     ├── ssh.nix                       # OpenSSH, key-only, root login disabled
     ├── admin.nix                     # configurable administrator account
     └── services/
-        └── README.md                 # future service modules; nothing installed
+        ├── nginx.nix                 # safe baseline web server + access logs
+        └── README.md                 # service-module conventions
 ```
 
 Shared modules are listed once in `flake.nix` and imported by both hosts.
@@ -47,12 +49,11 @@ Host-specific settings stay in `hosts/<name>/configuration.nix`.
 - `flake.lock` is generated and must be committed. Do not ignore it.
 - `nixosConfigurations.homeserver` and `nixosConfigurations.vm` are exposed.
 - The only flake input is official `nixpkgs`; there are no third-party flake
-  inputs. `nixos-rebuild` is official NixOS tooling, but this repository does
-  not expose a `nixos-rebuild` package.
+  inputs.
 - The VM is built with a direct `nix build` because its host configuration
   already imports the QEMU VM module.
 
-## Prerequisites on Arch Linux
+## Prerequisites
 
 1. Install Nix.
 2. Enable flakes and the new CLI in `/etc/nix/nix.conf` or
@@ -66,9 +67,10 @@ Host-specific settings stay in `hosts/<name>/configuration.nix`.
    acceleration. Without KVM, QEMU falls back to slower software emulation.
 4. QEMU does **not** need to be installed system-wide. The NixOS VM derivation
    provides its own QEMU package.
-5. `nixos-rebuild` does **not** need to be installed globally. The VM is built
-   with direct `nix build`, and the physical install uses the `nixos-install`
-   provided by the official installer ISO.
+5. `nixos-rebuild` does **not** need to be installed globally. The VM uses
+   direct `nix build`, the physical install uses the installer's
+   `nixos-install`, and future remote deployment uses the `nixos-rebuild`
+   installed on the NixOS host.
 
 ## Git staging requirement
 
@@ -110,7 +112,7 @@ store.
 
 ## VM development workflow
 
-All commands below were run successfully on Arch Linux; see
+All commands below were run successfully; see
 [`VALIDATION.md`](VALIDATION.md).
 
 Check the flake:
@@ -174,8 +176,30 @@ sudo systemctl poweroff
    Use `-i /path/to/private-key` if the key is not in your SSH agent/default
    location.
 
-The NixOS firewall allows guest port 22 only; QEMU forwards it to host port
-2222. No other guest ports are exposed.
+The NixOS firewall allows guest ports 22, 80, and 443. QEMU forwards only guest
+SSH port 22 to host port 2222, so no other guest ports are exposed to the host.
+
+## Nginx
+
+`modules/services/nginx.nix` provides a minimal, safe baseline:
+
+- recommended optimisation, gzip, proxy, and TLS settings are enabled;
+- `server_tokens` is disabled;
+- the default catch-all virtual host rejects unknown hosts with status `444`;
+- TLS defaults are enabled for future virtual hosts, but no certificate or TLS
+  listener is configured yet;
+- TCP ports 80 and 443 are opened in the NixOS firewall; no router forwarding is
+  configured;
+- access logs use a `main` format at `/var/log/nginx/access.log`, including
+  request timing, upstream timing, host, and request ID;
+- error logs go to `/var/log/nginx/error.log` at `warn` or higher;
+- NixOS logrotate rotates both logs.
+
+No monitoring stack is installed. Future monitoring can read these logs or add
+a localhost-only status page or exporter when needed. For example,
+`services.nginx.statusPage = true;` adds a localhost-only `nginx_status`
+endpoint when monitoring is introduced. Add real virtual hosts under
+`services.nginx.virtualHosts` only when a service exists.
 
 ## Physical installation (requires the actual machine)
 
@@ -186,11 +210,11 @@ it warns while the file is missing. While missing, root filesystem and
 bootloader support are intentionally disabled so the flake remains evaluable;
 the `homeserver` configuration is **not installable** in that state.
 
-The selected plan is to **replace Windows entirely** and use the whole disk for
-NixOS. Back up any data that must be kept before starting. NixOS is the Linux
-distribution being installed, so no separate Linux distribution needs to be
-installed first, and no custom ISO is required. If this decision changes to a
-dual-boot setup, update this section before touching the disk.
+The selected plan is to use the whole disk for NixOS. Back up any data that
+must be kept before starting. NixOS is the Linux distribution being installed,
+so no separate Linux distribution needs to be installed first, and no custom
+ISO is required. If the target disk must be shared with another operating
+system, update this section before touching the disk.
 
 Procedure, to be performed on the physical machine:
 
@@ -199,9 +223,8 @@ Procedure, to be performed on the physical machine:
 2. Boot the old computer from the USB installer.
 3. Inspect the actual hardware: CPU architecture, firmware mode (UEFI/BIOS),
    disks, network interfaces, and available boot devices.
-4. Confirm that the entire target disk may be erased (the selected plan
-   replaces Windows) and confirm the intended layout. Only then partition and
-   format it.
+4. Confirm that the entire target disk may be erased and confirm the intended
+   layout. Only then partition and format it.
 5. Mount the target filesystems at `/mnt`.
 6. Generate the hardware configuration:
 
@@ -240,9 +263,8 @@ guessed device names/UUIDs.
 
 ## Remote deployment (future, not tested here)
 
-This repository does not expose a pinned `nixos-rebuild` package. After the
-physical host is installed and reachable over SSH, use the `nixos-rebuild`
-already installed on the NixOS host:
+After the physical host is installed and reachable over SSH, use the
+`nixos-rebuild` installed on the NixOS host:
 
 ```bash
 ssh youruser@server-address
@@ -250,10 +272,10 @@ sudo nixos-rebuild switch --flake /path/to/repo#homeserver
 ```
 
 Alternatively, copy the repository to the host and run the same command there.
-If deployment from Arch becomes a real requirement, decide explicitly whether
-to add a deployment helper from official nixpkgs. Prefer SSH key authentication
-and least privilege. This workflow has not been tested because no physical host
-is installed yet.
+If deployment from a non-NixOS development machine becomes a real requirement,
+decide explicitly whether to add a deployment helper from official nixpkgs.
+Prefer SSH key authentication and least privilege. This workflow has not been
+tested because no physical host is installed yet.
 
 ## Rollback
 
@@ -272,10 +294,11 @@ databases, media, uploads, or other mutable application data.
 
 - No plaintext secrets in `.nix` files, Git, flake inputs, or command history.
 - Do not commit private keys, age keys, tokens, or unencrypted `.env` files.
-- Firewall is enabled; only SSH is opened by the current configuration.
-- Do not open public-facing ports or configure router port forwarding.
-- No application services, reverse proxy, TLS, dynamic DNS, or public exposure
+- Firewall is enabled; SSH and the Nginx HTTP/HTTPS ports are opened.
+- Do not configure router port forwarding or expose services publicly.
+- Nginx is the only service; no application services or reverse-proxy upstreams
   are configured.
+- No TLS certificate, dynamic DNS, or public exposure is configured.
 - VPS support is documented as a future extension, not implemented.
 
 ## Future VPS path (not implemented)
@@ -289,4 +312,4 @@ only when real requirements exist. Do not add these frameworks preemptively.
 
 - NixOS manual: <https://nixos.org/manual/nixos/stable/>
 - NixOS flakes: <https://nix.dev/concepts/flakes>
-- NixOS VM workflow: <https://wiki.nixos.org/wiki/NixOS:nixos-rebuild_build-vm>
+- Nginx log module: <https://nginx.org/en/docs/http/ngx_http_log_module.html>

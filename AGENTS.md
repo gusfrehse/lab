@@ -3,11 +3,11 @@
 ## Repository structure
 
 - Root: `flake.nix` + `flake.lock` at `/`
-- Layout: `hosts/homeserver/`, `hosts/vm/`, `modules/base.nix`, `modules/networking.nix`, `modules/ssh.nix`, `modules/services/`
+- Layout: `hosts/homeserver/`, `hosts/vm/`, `modules/base.nix`, `modules/networking.nix`, `modules/ssh.nix`, `modules/admin.nix`, `modules/services/nginx.nix`
 - `flake.nix` declares `nixosConfigurations.homeserver` and `nixosConfigurations.vm`
 - **Never** invent hardware details — `hardware-configuration.nix` is generated on the physical host
 
-## Developer commands (Arch dev machine)
+## Developer commands (development machine)
 
 - Enable flakes: `experimental-features = nix-command flakes` in nix config
 - Check flake: `nix flake check --show-trace`
@@ -60,6 +60,6 @@ Use the official NixOS installer ISO. Do not guess disk identifiers or run destr
 1. Complete initial repo structure per spec
 2. Readable `flake.nix` and committed `flake.lock`
 3. Shared baseline modules + separate physical/VM host configs
-4. VM that builds/boots under QEMU from Arch
+4. VM that builds/boots under QEMU
 5. `README.md` with prerequisites, structure, flake enable, Git staging, VM test commands, install steps, remote deployment, rollback notes, TODOs
 6. Validation report of actually-run commands and results

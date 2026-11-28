@@ -1,10 +1,10 @@
 # Validation report
 
-Date: 2026-11-27  
-Development machine: Arch Linux  
-Nix: 2.36.0  
-Target system: `x86_64-linux` (provisional)  
-Selected release: NixOS 26.05 (`nixos-26.05`)
+- Date: 2026-11-28
+- Development environment: Nix with flakes
+- Nix: 2.36.0
+- Target system: `x86_64-linux` (provisional)
+- Selected release: NixOS 26.05 (`nixos-26.05`)
 
 ## Release verification
 
@@ -57,8 +57,8 @@ QEMU VM module on top again. Building `system.build.vm` directly is the
 supported workflow.
 
 The VM derivation includes UEFI firmware, a systemd-boot bootloader, an ext4
-root filesystem on a QEMU disk image, the NixOS 26.05 system closure, and the
-QEMU runner.
+root filesystem on a QEMU disk image, the NixOS 26.05 system closure with the
+Nginx baseline, and the QEMU runner.
 
 ### 4. Launch the VM under QEMU
 
@@ -89,11 +89,15 @@ KVM was available and used (`/dev/kvm`, QEMU `-machine accel=kvm:tcg`).
 The VM is headless (`virtualisation.graphics = false`) and uses the serial
 console.
 
-### 5. Verify hostname, SSH, networking, and firewall inside the guest
+### 5. Verify hostname, SSH, Nginx, networking, and firewall inside the guest
 
 A temporary SSH key and a temporary `vmtest` administrator were added to the
 VM configuration for this test only. The key and account were removed from the
 final configuration afterward.
+
+The NixOS version, SSH, systemd, and bootloader values below were recorded in
+the earlier validation run and are unchanged. The Nginx, listener, firewall,
+and log checks were re-run after adding Nginx.
 
 Commands run over SSH (`ssh -p 2222 vmtest@localhost`):
 
@@ -102,6 +106,8 @@ hostname=vm
 nixos_version=26.05.20261122.0dc498b (Yarara)
 sshd=active
 sshd_enabled=enabled
+nginx=active
+nginx_enabled=enabled
 firewall=active
 failed_units=0
 serial_getty=active
@@ -112,7 +118,9 @@ boot_loader=Product: systemd-boot 260.5
 Listening TCP sockets:
 
 ```text
+LISTEN 0 511 0.0.0.0:80 0.0.0.0:*
 LISTEN 0 128 0.0.0.0:22 0.0.0.0:*
+LISTEN 0 511 [::]:80    [::]:*
 LISTEN 0 128 [::]:22    [::]:*
 ```
 
@@ -128,13 +136,25 @@ Firewall rules (`sudo iptables -S`, backed by iptables-nft):
 -A nixos-fw -i lo -j nixos-fw-accept
 -A nixos-fw -m conntrack --ctstate RELATED,ESTABLISHED -j nixos-fw-accept
 -A nixos-fw -p tcp -m tcp --dport 22 -j nixos-fw-accept
+-A nixos-fw -p tcp -m tcp --dport 80 -j nixos-fw-accept
+-A nixos-fw -p tcp -m tcp --dport 443 -j nixos-fw-accept
 -A nixos-fw -p icmp -m icmp --icmp-type 8 -j nixos-fw-accept
 -A nixos-fw -j nixos-fw-log-refuse
 -A nixos-fw-refuse -j DROP
 ```
 
-Only SSH (port 22) and ICMP echo are accepted; other inbound traffic is
-dropped.
+SSH, HTTP (80), HTTPS (443), and ICMP echo are accepted; other inbound traffic
+is dropped. QEMU forwards only guest SSH port 22 to host port 2222.
+
+The Nginx default catch-all virtual host returned status `444` for a local HTTP
+probe, and the access log recorded the request in the configured `main` format:
+
+```text
+127.0.0.1 - - [28/Nov/2026:13:48:12 +0000] "GET / HTTP/1.1" 444 0 "-" "curl/8.23.0" "-" host="127.0.0.1" request_id=df02bc89c19e9a660a81c3fea5196bbc rt=0.000 uct=- uht=- urt=-
+```
+
+The error log was empty. No monitoring stack is installed; the access and error
+logs are the current monitoring hooks.
 
 Negative authentication checks:
 
@@ -162,6 +182,7 @@ reached `vm login:` on `ttyS0` and the serial log showed:
 ```text
 [  OK  ] Started Serial Getty on ttyS0.
 [  OK  ] Reached target Login Prompts.
+[  OK  ] Started Nginx Web Server.
 [  OK  ] Started SSH Daemon.
 [  OK  ] Reached target Multi-User System.
 ```
