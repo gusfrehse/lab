@@ -19,13 +19,15 @@ entry point. No application services or reverse-proxy upstreams are configured.
 │
 ├── hosts/
 │   ├── homeserver/
-│   │   └── configuration.nix         # physical host; deliberately incomplete
-│   │   # hardware-configuration.nix  # generated on the physical machine only
-│   │
-│   └── vm/
-│       └── configuration.nix         # QEMU VM; imports qemu-vm, no physical hardware
+│   │   ├── configuration.nix         # physical host: boot, admin, host settings
+│   │   └── hardware-configuration.nix # generated on the physical machine
+│   ├── vm/
+│   │   └── configuration.nix         # QEMU VM; imports qemu-vm, no physical hardware
+│   └── _template/
+│       └── configuration.nix         # copy for a new machine
 │
 └── modules/
+    ├── server.nix                    # shared server profile: imports all modules below
     ├── base.nix                      # Nix flakes support + firewall
     ├── networking.nix                # DHCP for a wired home LAN
     ├── ssh.nix                       # OpenSSH, key-only, root login disabled
@@ -35,19 +37,17 @@ entry point. No application services or reverse-proxy upstreams are configured.
         └── README.md                 # service-module conventions
 ```
 
-Baseline modules are listed once in `flake.nix` and imported by both hosts.
-Service modules are imported by each host that should run them; the VM imports
-the same services as the physical host for parity.
+Each host imports `modules/server.nix`, which bundles the baseline and service
+modules. The VM imports the same profile as the physical host for parity.
 Host-specific settings stay in `hosts/<name>/configuration.nix`.
 
 ## Flake and pinned release
 
-- Input: `github:NixOS/nixpkgs/nixos-26.05`
-- `nixos-26.05` is the current stable release used here. The `nixos-26.11`
-  branch existed but was still a beta at the time of implementation, so it was
-  not selected.
-- Target system: `x86_64-linux`, provisional. Verify the old computer's
-  architecture before finalizing the physical host.
+- Input: `github:NixOS/nixpkgs/nixos-26.11`
+- The target machine runs NixOS 26.11 beta, so the flake follows
+  `nixos-26.11` to match the installed system. 26.11 is still beta; move to
+  26.11 stable when it is released.
+- Target system: `x86_64-linux`, verified on the target.
 - `flake.lock` is generated and must be committed. Do not ignore it.
 - `nixosConfigurations.homeserver` and `nixosConfigurations.vm` are exposed.
 - The only flake input is official `nixpkgs`; there are no third-party flake
@@ -86,22 +86,22 @@ git add flake.nix flake.lock .gitignore AGENTS.md hosts modules README.md VALIDA
 
 Do not commit build outputs (`result`, `result-*`, `*.qcow2`) or secrets.
 
-## Administrator access (replace the placeholders)
+## Administrator access
 
-The repository ships placeholder administrator values so that
-`nix flake check` and the VM build succeed out of the box:
+The physical host is configured for user `gus` with the owner's SSH public key.
+The VM keeps `change_me` placeholder values so it can be tested before a real
+key is added.
 
 ```nix
-local.admin.username = "change_me";
+local.admin.username = "gus";
 local.admin.authorizedKeys = [
-  "ssh-ed25519 AAAA... change_me@example.invalid - REPLACE ME"
+  "ssh-ed25519 AAAA... gus@host"
 ];
 ```
 
-They are set in `hosts/vm/configuration.nix` and
-`hosts/homeserver/configuration.nix`. The matching private key was discarded,
-so the placeholder key cannot be used to log in. **Replace both values with
-your own before installing or exposing the host.**
+For a new machine, copy `hosts/_template/configuration.nix` and replace the
+placeholders. The matching private key stays off the repository and out of the
+Nix store.
 
 The `local.admin` options are required: `username` must be set (an undefined
 option fails evaluation), and `authorizedKeys` must contain at least one key
@@ -209,52 +209,101 @@ a localhost-only status page or exporter when needed. For example,
 endpoint when monitoring is introduced. Add real virtual hosts under
 `services.nginx.virtualHosts` only when a service exists.
 
-## Physical installation (requires the actual machine)
+## Applying to the existing machine
 
-The physical host is intentionally incomplete until its hardware is inspected.
-`hosts/homeserver/configuration.nix` imports
-`hosts/homeserver/hardware-configuration.nix` only when that file exists, and
-it warns while the file is missing. While missing, root filesystem and
-bootloader support are intentionally disabled so the flake remains evaluable;
-the `homeserver` configuration is **not installable** in that state.
+The repository includes the target machine's
+`hosts/homeserver/hardware-configuration.nix` and is installable as-is. The
+target is a UEFI machine with systemd-boot, one rotational disk, ext4 root, vfat
+`/boot`, and swap.
 
-The selected plan is to use the whole disk for NixOS. Back up any data that
-must be kept before starting. NixOS is the Linux distribution being installed,
-so no separate Linux distribution needs to be installed first, and no custom
-ISO is required. If the target disk must be shared with another operating
-system, update this section before touching the disk.
+On the target:
 
-Procedure, to be performed on the physical machine:
+1. Back up the old configuration:
 
-1. Download and flash the official minimal NixOS installer ISO. A custom ISO
-   is not required.
-2. Boot the old computer from the USB installer.
-3. Inspect the actual hardware: CPU architecture, firmware mode (UEFI/BIOS),
-   disks, network interfaces, and available boot devices.
-4. Confirm that the entire target disk may be erased and confirm the intended
-   layout. Only then partition and format it.
-5. Mount the target filesystems at `/mnt`.
-6. Generate the hardware configuration:
+   ```bash
+   sudo cp -a /etc/nixos /etc/nixos.bak-$(date +%F)
+   ```
+
+2. Clone the repository:
+
+   ```bash
+   git clone <remote-url> /home/gus/homeserver
+   cd /home/gus/homeserver
+   ```
+
+3. Check and build:
+
+   ```bash
+   nix flake check --show-trace
+   sudo nixos-rebuild build --flake /home/gus/homeserver#homeserver
+   ```
+
+4. Test before making it permanent:
+
+   ```bash
+   sudo nixos-rebuild test --flake /home/gus/homeserver#homeserver
+   ```
+
+   This stops NetworkManager, starts wired DHCP, removes the XFCE desktop, and
+   moves SSH to port `19090`. Keep console access while testing.
+
+5. From another machine, verify the new SSH and HTTP behavior:
+
+   ```bash
+   ssh -p 19090 gus@<target-ip>
+   curl -sS -o /dev/null -w '%{http_code}\n' http://<target-ip>/
+   ```
+
+6. Make it the boot default:
+
+   ```bash
+   sudo nixos-rebuild switch --flake /home/gus/homeserver#homeserver
+   sudo reboot
+   ```
+
+7. After reboot, verify services, firewall, and boot:
+
+   ```bash
+   systemctl status sshd nginx fail2ban
+   ss -tlnp | grep -E ':19090|:80|:443'
+   sudo iptables -S
+   sudo nix-env --list-generations --profile /nix/var/nix/profiles/system
+   ```
+
+   Set a console password if needed with `sudo passwd gus`. SSH uses the key;
+   the password is for the physical console.
+
+8. If anything breaks, select the previous generation in systemd-boot or run
+   `sudo nixos-rebuild switch --rollback`.
+
+## Clean install on a new machine
+
+The repository is also a template for a fresh install. The current target is
+already installed; these steps are for a future machine.
+
+1. Download and flash the official NixOS installer ISO.
+2. Boot from the USB installer and inspect the actual hardware: architecture,
+   firmware mode, disks, and NICs.
+3. Confirm the target disk may be erased, then partition and format it. Mount
+   the filesystems at `/mnt`.
+4. Generate the hardware configuration:
 
    ```bash
    nixos-generate-config --root /mnt
    ```
 
-7. Copy the generated file into this repository as
-   `hosts/homeserver/hardware-configuration.nix`, review it, and `git add` it.
-8. Add the matching bootloader to `hosts/homeserver/configuration.nix` based on
-   the confirmed firmware mode, for example systemd-boot for UEFI or GRUB for
-   legacy BIOS. Do not guess.
-9. Replace the placeholder `local.admin.username` and
-   `local.admin.authorizedKeys` with your own values.
-10. Make the repository available in the installer environment and install:
+5. Copy `hosts/_template/` to `hosts/<name>/`, put the generated
+   `hardware-configuration.nix` there, and review it.
+6. Add the host to `flake.nix` as a new `nixosConfigurations.<name>` entry.
+7. Add the matching bootloader and administrator key to the new host config.
+   Do not guess the firmware mode or disk device.
+8. Make the repository available in the installer and install:
 
-    ```bash
-    nixos-install --flake /path/to/repo#homeserver
-    ```
+   ```bash
+   nixos-install --flake /path/to/repo#<name>
+   ```
 
-11. Reboot and verify local login, networking, SSH access, and the resulting
-    NixOS generation.
+9. Reboot and verify local login, networking, SSH, firewall, and boot.
 
 Never run `mkfs`, `wipefs`, or other destructive storage commands without
 first identifying the target disk and obtaining explicit owner confirmation.
@@ -263,20 +312,21 @@ guessed device names/UUIDs.
 
 ### Physical host TODOs
 
-- [ ] Verify the old computer is `x86_64-linux` (or change the flake system).
-- [ ] Inspect firmware mode and choose systemd-boot (UEFI) or GRUB (BIOS).
-- [ ] Inspect disks and confirm the intended disk/layout with the owner.
-- [ ] Generate and review `hardware-configuration.nix` on the physical machine.
-- [ ] Supply the administrator username and SSH public key.
-- [ ] Add a data/storage and backup plan after inspecting the disks.
+- [x] Verify the target is `x86_64-linux`.
+- [x] Inspect firmware mode and choose systemd-boot (UEFI).
+- [x] Inspect disks and confirm the intended disk/layout.
+- [x] Generate and review `hardware-configuration.nix` on the target.
+- [x] Supply the administrator username (`gus`) and SSH public key.
+- [ ] Plan persistent data storage and backups.
+- [ ] Move from 26.11 beta to 26.11 stable when released.
 
 ## Remote deployment (future, not tested here)
 
-After the physical host is installed and reachable over SSH, use the
+After the target is reachable over SSH on port `19090`, use the
 `nixos-rebuild` installed on the NixOS host:
 
 ```bash
-ssh youruser@server-address
+ssh -p 19090 gus@server-address
 sudo nixos-rebuild switch --flake /path/to/repo#homeserver
 ```
 
@@ -284,7 +334,7 @@ Alternatively, copy the repository to the host and run the same command there.
 If deployment from a non-NixOS development machine becomes a real requirement,
 decide explicitly whether to add a deployment helper from official nixpkgs.
 Prefer SSH key authentication and least privilege. This workflow has not been
-tested because no physical host is installed yet.
+tested yet.
 
 ## Rollback
 
@@ -303,6 +353,8 @@ databases, media, uploads, or other mutable application data.
 
 - No plaintext secrets in `.nix` files, Git, flake inputs, or command history.
 - Do not commit private keys, age keys, tokens, or unencrypted `.env` files.
+- 26.11 is a beta release; move to 26.11 stable when it is available.
+- The target disk is rotational, so `fstrim` is intentionally not enabled.
 - Firewall is enabled; SSH (`19090`) and the Nginx HTTP/HTTPS ports (`80`/`443`)
   are opened.
 - `fail2ban` is enabled for SSH.

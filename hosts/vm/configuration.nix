@@ -5,11 +5,11 @@
   # It does not import the physical host's hardware configuration.
   imports = [
     "${modulesPath}/virtualisation/qemu-vm.nix"
-    ../../modules/services/nginx.nix
+    ../../modules/server.nix
   ];
 
   networking.hostName = "vm";
-  system.stateVersion = "26.05";
+  system.stateVersion = "26.11";
 
   # Bootloader config used when the opt-in boot path is enabled below. The
   # physical host's bootloader is chosen separately after firmware inspection.

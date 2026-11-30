@@ -3,24 +3,37 @@
 - Date: 2026-11-30
 - Development environment: Nix with flakes
 - Nix: 2.36.0
-- Target system: `x86_64-linux` (provisional)
-- Selected release: NixOS 26.05 (`nixos-26.05`)
+- Target system: `x86_64-linux`
+- Selected release: NixOS 26.11 beta (`nixos-26.11`)
 
 ## Pinned release
 
 `flake.lock` pins the only input to official `nixpkgs`:
 
 ```text
-github:NixOS/nixpkgs/nixos-26.05
-rev 0dc498bfe49baeb18b0f9891e800b53bb2603193
+github:NixOS/nixpkgs/nixos-26.11
+rev 8ffbc60b79e394393670d18a3c9a6b3d72aac6eb
 ```
 
 The VM system closure built from this revision is
-`26.05.20261122.0dc498b`.
+`26.11.20261130.8ffbc60 (Zokor)`.
+
+The target machine was installed from `26.11beta506.113c61690ba6 (Zokor)`.
+Applying the flake will update packages to the locked 26.11 beta revision.
+26.11 is still beta; move to 26.11 stable when it is released.
 
 ## Commands executed
 
-### 1. Check the flake
+### 1. Update the pinned release
+
+```bash
+nix flake update
+```
+
+Result: the `nixpkgs` input moved from the previous 26.05 pin to
+`8ffbc60b79e394393670d18a3c9a6b3d72aac6eb` (2026-11-30).
+
+### 2. Check the flake
 
 ```bash
 nix flake check --show-trace
@@ -28,11 +41,23 @@ nix flake check --show-trace
 
 Result: `all checks passed!`
 
-It evaluates both `nixosConfigurations.homeserver` and
-`nixosConfigurations.vm`. The homeserver evaluation prints the expected warning
-that `hardware-configuration.nix` is missing.
+New files (`modules/server.nix`, `hosts/homeserver/hardware-configuration.nix`,
+and `hosts/_template/configuration.nix`) were `git add`ed first so the flake
+could see them.
 
-### 2. Build the VM
+### 3. Build the physical host closure
+
+```bash
+nix build .#nixosConfigurations.homeserver.config.system.build.toplevel
+```
+
+Result: built `nixos-system-homeserver-26.11.20261130.8ffbc60`.
+
+The first attempt failed because `mtr-tiny` is not a package name in this
+nixpkgs revision. It was replaced with `mtr` (`mtr-0.96`), which is the
+available package.
+
+### 4. Build the VM
 
 ```bash
 nix build .#nixosConfigurations.vm.config.system.build.vm
@@ -40,12 +65,7 @@ nix build .#nixosConfigurations.vm.config.system.build.vm
 
 Result: exit 0, producing `result/bin/run-vm-vm`.
 
-`nixos-rebuild build-vm` is intentionally not used: the VM host already
-imports `qemu-vm.nix` directly, and `nixos-rebuild build-vm` would layer the
-QEMU VM module on top again. Building `system.build.vm` directly is the
-supported workflow.
-
-### 3. Launch the VM under QEMU
+### 5. Launch the VM under QEMU
 
 ```bash
 rm -f vm.qcow2
@@ -54,16 +74,16 @@ rm -f vm.qcow2
 
 The VM uses the default direct kernel boot path (`virtualisation.useBootLoader`
 and `useEFIBoot` are `false`), so QEMU boots the kernel/initrd directly and
-mounts the host Nix store. It does not boot through UEFI or systemd-boot in this
-mode. The opt-in bootloader path was not exercised in this run.
+mounts the host Nix store. The opt-in UEFI + systemd-boot path was not
+exercised in this run.
 
 Boot log excerpts:
 
 ```text
 SeaBIOS (version rel-1.17.0-0-gb52ca86e094d-prebuilt.qemu.org)
-Booting initrd of NixOS 26.05 (Yarara) (Initrd).
+Booting initrd of NixOS 26.11 (Zokor) (Initrd).
 [  OK  ] Started Serial Getty on ttyS0.
-<<< Welcome to NixOS 26.05.20261122.0dc498b (x86_64) - ttyS0 >>>
+<<< Welcome to NixOS 26.11.20261130.8ffbc60 (x86_64) - ttyS0 >>>
 vm login:
 [  OK  ] Started SSH Daemon.
 [  OK  ] Started Nginx Web Server.
@@ -76,10 +96,10 @@ System:
 Not booted with EFI
 ```
 
-KVM was available and used (`/dev/kvm`). The VM is headless
-(`virtualisation.graphics = false`) and uses the serial console.
+KVM was available and used (`-machine accel=kvm:tcg`, `/dev/kvm` present). The
+VM is headless (`virtualisation.graphics = false`) and uses the serial console.
 
-### 4. Verify services, networking, and firewall inside the guest
+### 6. Verify services, networking, and firewall inside the guest
 
 A temporary SSH key and a temporary `vmtest` administrator were added to the VM
 configuration for this test only. They were removed from the final configuration
@@ -95,15 +115,23 @@ Commands run over SSH (`ssh -p 19190 vmtest@127.0.0.1`):
 
 ```text
 hostname=vm
-nixos_version=26.05.20261122.0dc498b (Yarara)
+nixos_version=26.11.20261130.8ffbc60 (Zokor)
 sshd=active/enabled
 nginx=active/enabled
 fail2ban=active/enabled
 firewall=active/enabled
 failed_units=0
 serial_getty=active
-experimental_features=nix-command flakes
+experimental_features=fetch-tree flakes nix-command
 eth0=10.0.2.15/24
+```
+
+Kernel command line (direct boot):
+
+```text
+console=ttyS0,115200n8 root=fstab loglevel=4 net.ifnames=0 lsm=landlock,yama,bpf
+init=/nix/store/...-nixos-system-vm-26.11.20261130.8ffbc60/init
+regInfo=/nix/.ro-store/...-closure-info/registration console=tty0 console=ttyS0,115200n8
 ```
 
 Effective `sshd -T` settings:
@@ -120,22 +148,21 @@ AllowGroups wheel
 Listening TCP sockets (no `443` listener until a TLS virtual host exists):
 
 ```text
-LISTEN 0 128 0.0.0.0:19090 0.0.0.0:*  users:(("sshd",...))
-LISTEN 0 511 0.0.0.0:80    0.0.0.0:*  users:(("nginx",...))
-LISTEN 0 128 [::]:19090    [::]:*     users:(("sshd",...))
-LISTEN 0 511 [::]:80       [::]:*     users:(("nginx",...))
+LISTEN 0 128 0.0.0.0:19090 0.0.0.0:*
+LISTEN 0 511 0.0.0.0:80    0.0.0.0:*
+LISTEN 0 128 [::]:19090    [::]:*
+LISTEN 0 511 [::]:80       [::]:*
 ```
 
 Firewall rules (`sudo iptables -S`, backed by iptables-nft):
 
 ```text
--A nixos-fw -i lo -j nixos-fw-accept
--A nixos-fw -m conntrack --ctstate RELATED,ESTABLISHED -j nixos-fw-accept
 -A nixos-fw -p tcp -m tcp --dport 80 -j nixos-fw-accept
 -A nixos-fw -p tcp -m tcp --dport 443 -j nixos-fw-accept
 -A nixos-fw -p tcp -m tcp --dport 19090 -j nixos-fw-accept
 -A nixos-fw -p icmp -m icmp --icmp-type 8 -j nixos-fw-accept
--A nixos-fw -j nixos-fw-log-refuse
+-A nixos-fw-log-refuse -m pkttype ! --pkt-type unicast -j nixos-fw-refuse
+-A nixos-fw-log-refuse -j nixos-fw-refuse
 -A nixos-fw-refuse -j DROP
 ```
 
@@ -143,24 +170,35 @@ SSH (`19090`), HTTP (`80`), HTTPS (`443`), and ICMP echo are accepted; other
 inbound traffic is dropped.
 
 The Nginx default catch-all virtual host returned status `444` for a local HTTP
-probe (`curl` reports an empty reply), and the access log recorded the request in
-the configured `main` format:
+probe (`curl` reports an empty reply):
 
 ```text
-127.0.0.1 - - [30/Nov/2026:19:03:26 +0000] "GET / HTTP/1.1" 444 0 "-" "curl/8.23.0" "-" host="127.0.0.1" request_id=3de7fc47da4d67f51accb7f48a9393e5 rt=0.000 uct=- uht=- urt=-
+curl: (52) Empty reply from server
+http_code=000
+curl_exit=52
 ```
 
-The error log was empty (0 bytes). Fail2ban's default `sshd` jail was active:
+The access log recorded the request in the configured `main` format:
+
+```text
+127.0.0.1 - - [30/Nov/2026:21:24:43 +0000] "GET / HTTP/1.1" 444 0 "-" "curl/8.23.0" "-" host="127.0.0.1" request_id=54e1f44da3b762da3e80d5ba557ded38 rt=0.000 uct=- uht=- urt=-
+```
+
+The error log was empty (0 bytes). The log files are `nginx:nginx` mode `0640`,
+so they were read with `sudo`.
+
+Fail2ban's default `sshd` jail was active:
 
 ```text
 Status for the jail: sshd
 |- Filter
 |  |- Currently failed: 0
 |  |- Total failed: 0
-|  `- Journal matches: _SYSTEMD_UNIT=sshd.service + _COMM=sshd
+|  `- Journal matches: _SYSTEMD_UNIT=sshd.service + _COMM=sshd + _COMM=sshd-session
 `- Actions
    |- Currently banned: 0
    |- Total banned: 0
+   `- Banned IP list:
 ```
 
 Negative authentication checks:
@@ -185,7 +223,7 @@ curl: (35) Send failure: Broken pipe
 http_code=000 exit=35
 ```
 
-### 5. Rebuild the final configuration
+### 7. Rebuild the final configuration
 
 The temporary key/account were removed (the VM config was restored to the
 `change_me` placeholder key) and the host SSH forward was restored to `19090`.
@@ -196,34 +234,30 @@ nix flake check --show-trace
 nix build .#nixosConfigurations.vm.config.system.build.vm
 ```
 
-Results: both commands exited 0. The final configuration has placeholder
+Results: both commands exited 0. The final VM configuration has placeholder
 administrator values, so SSH starts but no real login is possible until the
 owner replaces `local.admin.username` and `local.admin.authorizedKeys`.
 
+The temporary SSH key, `vm.qcow2`, and EFI variable file were removed.
+
 ## Not run / not verified
 
-- Physical installation on the old computer.
-- Physical hardware configuration, firmware mode, disks, UUIDs, and
-  bootloader choice.
+- In-place switch on the physical target. The target already runs NixOS
+  26.11beta; the recommended path is `nixos-rebuild build`, `test`, then
+  `switch` with `--flake`.
+- Physical hardware behavior after switching: wired DHCP, removal of
+  NetworkManager/XFCE, SSH on `19090`, and console access.
 - The opt-in UEFI + systemd-boot VM boot path.
 - Remote deployment over SSH.
 - VPS provisioning.
 - Data storage/backup layout.
 
-These require the physical machine or owner input and are intentionally left
-as documented TODOs.
-
 ## Remaining tasks requiring the physical machine or owner input
 
-- [ ] Confirm the physical machine's CPU architecture (`x86_64-linux` is
-      provisional).
-- [ ] Inspect firmware mode and choose systemd-boot (UEFI) or GRUB (BIOS).
-- [ ] Inspect disks and confirm which disk/layout may be used.
-- [ ] Generate and review `hosts/homeserver/hardware-configuration.nix` on the
-      physical machine.
-- [ ] Add the chosen bootloader to `hosts/homeserver/configuration.nix`.
-- [ ] Replace the placeholder administrator username and SSH public key.
-- [ ] Install with `nixos-install --flake ...#homeserver`.
-- [ ] Verify physical networking, SSH, firewall, and boot after installation.
+- [ ] Apply the flake to the target with `nixos-rebuild build/test/switch`.
+- [ ] Verify physical networking, SSH, firewall, and boot after switching.
+- [ ] Confirm console access and set a password for `gus` if desired.
+- [ ] Audit old users and wheel membership after switching.
 - [ ] Plan persistent data storage and backups.
+- [ ] Move from 26.11 beta to 26.11 stable when released.
 - [ ] Add a VPS host only when a VPS is actually selected.

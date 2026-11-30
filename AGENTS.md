@@ -3,9 +3,9 @@
 ## Repository structure
 
 - Root: `flake.nix` + `flake.lock` at `/`
-- Layout: `hosts/homeserver/`, `hosts/vm/`, `modules/base.nix`, `modules/networking.nix`, `modules/ssh.nix`, `modules/admin.nix`, `modules/services/nginx.nix`
+- Layout: `hosts/homeserver/`, `hosts/vm/`, `hosts/_template/`, `modules/server.nix`, `modules/base.nix`, `modules/networking.nix`, `modules/ssh.nix`, `modules/admin.nix`, `modules/services/nginx.nix`
 - `flake.nix` declares `nixosConfigurations.homeserver` and `nixosConfigurations.vm`
-- **Never** invent hardware details — `hardware-configuration.nix` is generated on the physical host
+- **Never** invent hardware details — `hardware-configuration.nix` is generated on the physical host and committed only after review
 
 ## Developer commands (development machine)
 
@@ -31,14 +31,22 @@ Verify these succeed:
 
 ## Physical installation
 
-Use the official NixOS installer ISO. Do not guess disk identifiers or run destructive commands without owner confirmation. Key steps:
+The current target is already installed; prefer an in-place switch:
+
+```bash
+sudo nixos-rebuild build --flake /path/to/repo#homeserver
+sudo nixos-rebuild test --flake /path/to/repo#homeserver
+sudo nixos-rebuild switch --flake /path/to/repo#homeserver
+```
+
+Use the official NixOS installer ISO for a new machine. Do not guess disk identifiers or run destructive commands without owner confirmation. Key steps:
 
 1. Flash installer ISO, boot from USB
 2. Inspect actual hardware (disks, firmware mode, NICs)
 3. Partition/formatting only after explicit confirmation
 4. `nixos-generate-config --root /mnt`
-5. Copy generated `hardware-configuration.nix` into `hosts/homeserver/`
-6. Install via flake: `nixos-install --flake /path/to/repo#homeserver`
+5. Copy `hosts/_template/` to `hosts/<name>/`, add the generated `hardware-configuration.nix`, and add the host to `flake.nix`
+6. Install via flake: `nixos-install --flake /path/to/repo#<name>`
 
 ## Security & constraints
 
@@ -49,6 +57,7 @@ Use the official NixOS installer ISO. Do not guess disk identifiers or run destr
 - Exposed SSH must stay key-only (`PasswordAuthentication = false`, `PermitRootLogin = "no"`) with `services.fail2ban.enable = true`
 - Changing the SSH port is obscurity, not a security control; do not rely on it
 - Internet-facing hosts must be kept patched (rebuild from an updated `nixpkgs` regularly)
+- The target currently runs NixOS 26.11 beta; move to 26.11 stable when available
 - Generation rollback does NOT restore service databases, media, or mutable application state
 
 ## Future VPS path (document only, not implemented)
