@@ -12,7 +12,6 @@
         ./modules/networking.nix
         ./modules/ssh.nix
         ./modules/admin.nix
-        ./modules/services/nginx.nix
       ];
     in
     {

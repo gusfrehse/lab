@@ -8,7 +8,8 @@ in
   # Generated on the physical machine with:
   #   nixos-generate-config --root /mnt
   # Do not fabricate this file.
-  imports = lib.optionals hasHardwareConfiguration [ hardwareConfiguration ];
+  imports = [ ../../modules/services/nginx.nix ]
+    ++ lib.optionals hasHardwareConfiguration [ hardwareConfiguration ];
 
   config = lib.mkMerge [
     {
@@ -30,11 +31,13 @@ in
       #   boot.loader.systemd-boot.enable = true;   # UEFI
       #   boot.loader.grub.enable = true;           # BIOS/legacy
 
-      # Before installation, configure administrator access with your own values:
-      #   homelab.admin.username = "youruser";
-      #   homelab.admin.authorizedKeys = [
-      #     "ssh-ed25519 AAAA... your-key-comment"
-      #   ];
+      # Placeholder administrator so the flake evaluates. Replace both values
+      # before installation; the placeholder private key was discarded, so
+      # this key cannot be used to log in.
+      local.admin.username = "change_me";
+      local.admin.authorizedKeys = [
+        "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOI9k6Z/gsOvSPnA8exLQwejB+cor21YzYfCzUv/aP4Q change_me@example.invalid - REPLACE ME"
+      ];
     }
 
     # While hardware is unknown, keep the configuration evaluable without

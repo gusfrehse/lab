@@ -1,30 +1,37 @@
 { config, lib, ... }:
 
 let
-  cfg = config.homelab.admin;
+  cfg = config.local.admin;
 in
 {
-  options.homelab.admin = {
+  options.local.admin = {
     username = lib.mkOption {
-      type = lib.types.nullOr lib.types.str;
-      default = null;
+      type = lib.types.str;
       description = ''
-        Administrator username. The owner must set this explicitly; no
-        username is invented by the repository.
+        Administrator username. Required: every host importing this module
+        must set it. The repository ships a `change_me` placeholder that must
+        be replaced before real use.
       '';
     };
 
     authorizedKeys = lib.mkOption {
       type = lib.types.listOf lib.types.str;
-      default = [ ];
       description = ''
-        SSH public keys for the administrator. The owner must supply these
-        before key-based SSH access is possible.
+        SSH public keys for the administrator. Required and must not be empty.
+        The repository ships a placeholder key that must be replaced before
+        real use.
       '';
     };
   };
 
-  config = lib.mkIf (cfg.username != null && cfg.authorizedKeys != [ ]) {
+  config = {
+    assertions = [
+      {
+        assertion = cfg.authorizedKeys != [ ];
+        message = "local.admin.authorizedKeys must contain at least one SSH public key.";
+      }
+    ];
+
     users.users.${cfg.username} = {
       isNormalUser = true;
       extraGroups = [ "wheel" ];

@@ -35,7 +35,9 @@ entry point. No application services or reverse-proxy upstreams are configured.
         └── README.md                 # service-module conventions
 ```
 
-Shared modules are listed once in `flake.nix` and imported by both hosts.
+Baseline modules are listed once in `flake.nix` and imported by both hosts.
+Service modules are imported by each host that should run them; the VM imports
+the same services as the physical host for parity.
 Host-specific settings stay in `hosts/<name>/configuration.nix`.
 
 ## Flake and pinned release
@@ -79,41 +81,42 @@ Add new or changed files before evaluating the flake, even if you have not
 committed yet:
 
 ```bash
-git add flake.nix flake.lock hosts modules README.md VALIDATION.md
+git add flake.nix flake.lock .gitignore AGENTS.md hosts modules README.md VALIDATION.md
 ```
 
-Do not commit build outputs (`result`, `*.qcow2`) or secrets.
+Do not commit build outputs (`result`, `result-*`, `*.qcow2`) or secrets.
 
-## Administrator access (owner must supply this)
+## Administrator access (replace the placeholders)
 
-The repository does **not** invent an administrator username or SSH key.
-OpenSSH is key-only:
-
-- root SSH login is disabled;
-- password and keyboard-interactive SSH authentication are disabled;
-- the firewall only exposes the SSH port needed for administration.
-
-Before using SSH, set your own values in the host configuration:
+The repository ships placeholder administrator values so that
+`nix flake check` and the VM build succeed out of the box:
 
 ```nix
-homelab.admin.username = "youruser";
-homelab.admin.authorizedKeys = [
-  "ssh-ed25519 AAAA... your-key-comment"
+local.admin.username = "change_me";
+local.admin.authorizedKeys = [
+  "ssh-ed25519 AAAA... change_me@example.invalid - REPLACE ME"
 ];
 ```
 
-For the VM, uncomment and fill these in `hosts/vm/configuration.nix` before
-building. Without them, `sshd` still runs, but there is no SSH user to log in
-as.
+They are set in `hosts/vm/configuration.nix` and
+`hosts/homeserver/configuration.nix`. The matching private key was discarded,
+so the placeholder key cannot be used to log in. **Replace both values with
+your own before installing or exposing the host.**
 
-For the physical server, set them after generating its hardware configuration,
-before installation. Keep private keys off the repository and out of the Nix
-store.
+The `local.admin` options are required: `username` must be set (an undefined
+option fails evaluation), and `authorizedKeys` must contain at least one key
+(an empty list fails an explicit assertion). OpenSSH is key-only:
+
+- root SSH login is disabled;
+- password and keyboard-interactive SSH authentication are disabled;
+- only members of `wheel` may log in.
+
+Keep private keys off the repository and out of the Nix store.
 
 ## VM development workflow
 
-All commands below were run successfully; see
-[`VALIDATION.md`](VALIDATION.md).
+The commands below were exercised during validation; see
+[`VALIDATION.md`](VALIDATION.md) for details.
 
 Check the flake:
 
@@ -139,9 +142,12 @@ Launch the generated VM (the exact script name is `run-vm-vm`):
 # equivalent: ./result/bin/run-*-vm
 ```
 
-The VM boots via UEFI and systemd-boot. It is headless and uses the serial
-console, so the terminal shows the boot log and the `vm login:` prompt. QEMU
-user networking forwards host port `2222` to guest SSH port `22`.
+The VM uses direct kernel boot and the host's Nix store by default, which is
+faster than installing a bootloader. Set `virtualisation.useBootLoader = true`
+and `virtualisation.useEFIBoot = true` to test the UEFI + systemd-boot path
+instead. The VM is headless and uses the serial console, so the terminal shows
+the boot log and the `vm login:` prompt. QEMU forwards loopback host ports to
+the guest: `19090`→SSH `19090`, `8080`→HTTP `80`, and `8443`→HTTPS `443`.
 
 After changing the configuration, rebuild and relaunch:
 
@@ -164,20 +170,22 @@ sudo systemctl poweroff
 
 ### SSH into the VM
 
-1. Add your public key under `homelab.admin.authorizedKeys` in
-   `hosts/vm/configuration.nix`.
+1. Replace the placeholder `local.admin.username` and
+   `local.admin.authorizedKeys` in `hosts/vm/configuration.nix`.
 2. Rebuild and start the VM as above.
 3. Connect from the host:
 
    ```bash
-   ssh -p 2222 youruser@localhost
+   ssh -p 19090 youruser@localhost
    ```
 
    Use `-i /path/to/private-key` if the key is not in your SSH agent/default
    location.
 
-The NixOS firewall allows guest ports 22, 80, and 443. QEMU forwards only guest
-SSH port 22 to host port 2222, so no other guest ports are exposed to the host.
+The NixOS firewall allows guest ports 19090, 80, and 443. QEMU forwards host
+loopback ports `19090`→`19090` (SSH), `8080`→`80` (HTTP), and `8443`→`443`
+(HTTPS). All forwards bind to `127.0.0.1`, so only the host can reach them.
+HTTPS is only useful once a TLS virtual host exists.
 
 ## Nginx
 
@@ -188,8 +196,8 @@ SSH port 22 to host port 2222, so no other guest ports are exposed to the host.
 - the default catch-all virtual host rejects unknown hosts with status `444`;
 - TLS defaults are enabled for future virtual hosts, but no certificate or TLS
   listener is configured yet;
-- TCP ports 80 and 443 are opened in the NixOS firewall; no router forwarding is
-  configured;
+- TCP ports 80 and 443 are opened in the NixOS firewall; router forwarding is
+  managed outside this repository (see `AGENTS.md` for the exposure policy);
 - access logs use a `main` format at `/var/log/nginx/access.log`, including
   request timing, upstream timing, host, and request ID;
 - error logs go to `/var/log/nginx/error.log` at `warn` or higher;
@@ -237,7 +245,8 @@ Procedure, to be performed on the physical machine:
 8. Add the matching bootloader to `hosts/homeserver/configuration.nix` based on
    the confirmed firmware mode, for example systemd-boot for UEFI or GRUB for
    legacy BIOS. Do not guess.
-9. Set `homelab.admin.username` and `homelab.admin.authorizedKeys`.
+9. Replace the placeholder `local.admin.username` and
+   `local.admin.authorizedKeys` with your own values.
 10. Make the repository available in the installer environment and install:
 
     ```bash
@@ -294,11 +303,16 @@ databases, media, uploads, or other mutable application data.
 
 - No plaintext secrets in `.nix` files, Git, flake inputs, or command history.
 - Do not commit private keys, age keys, tokens, or unencrypted `.env` files.
-- Firewall is enabled; SSH and the Nginx HTTP/HTTPS ports are opened.
-- Do not configure router port forwarding or expose services publicly.
+- Firewall is enabled; SSH (`19090`) and the Nginx HTTP/HTTPS ports (`80`/`443`)
+  are opened.
+- `fail2ban` is enabled for SSH.
+- Router port forwarding is permitted for the services the owner chooses to
+  expose (SSH, HTTP/HTTPS, and future services). Add each forwarded port
+  deliberately and keep it documented. Changing the SSH port is obscurity, not
+  a security control.
 - Nginx is the only service; no application services or reverse-proxy upstreams
   are configured.
-- No TLS certificate, dynamic DNS, or public exposure is configured.
+- No TLS certificate or dynamic DNS is configured yet.
 - VPS support is documented as a future extension, not implemented.
 
 ## Future VPS path (not implemented)

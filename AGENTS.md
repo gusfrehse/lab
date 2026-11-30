@@ -26,7 +26,7 @@
 Verify these succeed:
 - `nix flake check --show-trace` compiles without error
 - VM builds: `nix build .#nixosConfigurations.vm.config.system.build.vm`
-- VM boots to login prompt, correct hostname, SSH started, firewall allows local access
+- VM boots to login prompt, correct hostname, SSH started, firewall allows local access (replace the placeholder `local.admin` key to log in over SSH)
 - **Do not** claim physical hardware is verified by VM testing
 
 ## Physical installation
@@ -45,7 +45,10 @@ Use the official NixOS installer ISO. Do not guess disk identifiers or run destr
 - **No plaintext secrets** in `.nix` files, Git, flake inputs, or command history
 - Do not commit private keys, age keys, tokens, or unencrypted `.env` files
 - `.gitignore` build outputs (`result`, VM disks, editor artifacts) — **do not** ignore `flake.lock`
-- Do not open public-facing ports or configure router port forwarding
+- Router port forwarding is permitted for the services the owner chooses to expose (SSH, HTTP/HTTPS, and future services). Add each forwarded port deliberately and keep it documented
+- Exposed SSH must stay key-only (`PasswordAuthentication = false`, `PermitRootLogin = "no"`) with `services.fail2ban.enable = true`
+- Changing the SSH port is obscurity, not a security control; do not rely on it
+- Internet-facing hosts must be kept patched (rebuild from an updated `nixpkgs` regularly)
 - Generation rollback does NOT restore service databases, media, or mutable application state
 
 ## Future VPS path (document only, not implemented)

@@ -1,37 +1,26 @@
 # Validation report
 
-- Date: 2026-11-28
+- Date: 2026-11-30
 - Development environment: Nix with flakes
 - Nix: 2.36.0
 - Target system: `x86_64-linux` (provisional)
 - Selected release: NixOS 26.05 (`nixos-26.05`)
 
-## Release verification
+## Pinned release
 
-- Checked `refs/heads/nixos-26.05` and `refs/heads/nixos-26.11` on the NixOS
-  nixpkgs repository.
-- `https://channels.nixos.org/nixos-26.05` redirected to a stable release:
-  `nixos-26.05.15079.0dc498bfe49b`.
-- `https://channels.nixos.org/nixos-26.11` redirected to a beta:
-  `nixos-26.11beta177.3115e401b5d1`.
-- Therefore 26.05 was selected, not the 26.11 beta branch.
-
-## Commands executed
-
-### 1. Regenerate the lock file
-
-```bash
-nix flake lock --update-input nixpkgs
-```
-
-Result: success. `flake.lock` changed from `nixos-24.11` to:
+`flake.lock` pins the only input to official `nixpkgs`:
 
 ```text
 github:NixOS/nixpkgs/nixos-26.05
 rev 0dc498bfe49baeb18b0f9891e800b53bb2603193
 ```
 
-### 2. Check the flake
+The VM system closure built from this revision is
+`26.05.20261122.0dc498b`.
+
+## Commands executed
+
+### 1. Check the flake
 
 ```bash
 nix flake check --show-trace
@@ -43,7 +32,7 @@ It evaluates both `nixosConfigurations.homeserver` and
 `nixosConfigurations.vm`. The homeserver evaluation prints the expected warning
 that `hardware-configuration.nix` is missing.
 
-### 3. Build the VM
+### 2. Build the VM
 
 ```bash
 nix build .#nixosConfigurations.vm.config.system.build.vm
@@ -56,78 +45,85 @@ imports `qemu-vm.nix` directly, and `nixos-rebuild build-vm` would layer the
 QEMU VM module on top again. Building `system.build.vm` directly is the
 supported workflow.
 
-The VM derivation includes UEFI firmware, a systemd-boot bootloader, an ext4
-root filesystem on a QEMU disk image, the NixOS 26.05 system closure with the
-Nginx baseline, and the QEMU runner.
-
-### 4. Launch the VM under QEMU
+### 3. Launch the VM under QEMU
 
 ```bash
+rm -f vm.qcow2
 ./result/bin/run-vm-vm
 ```
 
-Result: the VM booted through UEFI. The firmware loaded systemd-boot:
+The VM uses the default direct kernel boot path (`virtualisation.useBootLoader`
+and `useEFIBoot` are `false`), so QEMU boots the kernel/initrd directly and
+mounts the host Nix store. It does not boot through UEFI or systemd-boot in this
+mode. The opt-in bootloader path was not exercised in this run.
+
+Boot log excerpts:
 
 ```text
-BdsDxe: loading Boot0002 "Linux Boot Manager" from HD(1,GPT,...)/\EFI\systemd\systemd-bootx64.efi
-```
-
-It then reached:
-
-```text
+SeaBIOS (version rel-1.17.0-0-gb52ca86e094d-prebuilt.qemu.org)
+Booting initrd of NixOS 26.05 (Yarara) (Initrd).
+[  OK  ] Started Serial Getty on ttyS0.
 <<< Welcome to NixOS 26.05.20261122.0dc498b (x86_64) - ttyS0 >>>
 vm login:
+[  OK  ] Started SSH Daemon.
+[  OK  ] Started Nginx Web Server.
 ```
 
-Inside the guest, `bootctl status` reported:
+Inside the guest, `bootctl status` confirms direct boot:
 
 ```text
-Product: systemd-boot 260.5
+System:
+Not booted with EFI
 ```
 
-KVM was available and used (`/dev/kvm`, QEMU `-machine accel=kvm:tcg`).
-The VM is headless (`virtualisation.graphics = false`) and uses the serial
-console.
+KVM was available and used (`/dev/kvm`). The VM is headless
+(`virtualisation.graphics = false`) and uses the serial console.
 
-### 5. Verify hostname, SSH, Nginx, networking, and firewall inside the guest
+### 4. Verify services, networking, and firewall inside the guest
 
-A temporary SSH key and a temporary `vmtest` administrator were added to the
-VM configuration for this test only. The key and account were removed from the
-final configuration afterward.
+A temporary SSH key and a temporary `vmtest` administrator were added to the VM
+configuration for this test only. They were removed from the final configuration
+afterward.
 
-The NixOS version, SSH, systemd, and bootloader values below were recorded in
-the earlier validation run and are unchanged. The Nginx, listener, firewall,
-and log checks were re-run after adding Nginx.
+The committed configuration forwards host loopback port `19090` to guest SSH
+port `19090`. On the validation host an unrelated process already listened on
+`19090`, so this run used host port `19190` for the SSH forward (guest still
+`19090`). The `8080` and `8443` forwards were used as committed. The
+configuration was reverted to `19090` and rebuilt after validation.
 
-Commands run over SSH (`ssh -p 2222 vmtest@localhost`):
+Commands run over SSH (`ssh -p 19190 vmtest@127.0.0.1`):
 
 ```text
 hostname=vm
 nixos_version=26.05.20261122.0dc498b (Yarara)
-sshd=active
-sshd_enabled=enabled
-nginx=active
-nginx_enabled=enabled
-firewall=active
+sshd=active/enabled
+nginx=active/enabled
+fail2ban=active/enabled
+firewall=active/enabled
 failed_units=0
 serial_getty=active
-experimental_features=fetch-tree flakes nix-command
-boot_loader=Product: systemd-boot 260.5
+experimental_features=nix-command flakes
+eth0=10.0.2.15/24
 ```
 
-Listening TCP sockets:
+Effective `sshd -T` settings:
 
 ```text
-LISTEN 0 511 0.0.0.0:80 0.0.0.0:*
-LISTEN 0 128 0.0.0.0:22 0.0.0.0:*
-LISTEN 0 511 [::]:80    [::]:*
-LISTEN 0 128 [::]:22    [::]:*
+Port 19090
+PermitRootLogin no
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+X11Forwarding no
+AllowGroups wheel
 ```
 
-DHCP address (QEMU user networking):
+Listening TCP sockets (no `443` listener until a TLS virtual host exists):
 
 ```text
-eth0  inet 10.0.2.15/24 scope global dynamic
+LISTEN 0 128 0.0.0.0:19090 0.0.0.0:*  users:(("sshd",...))
+LISTEN 0 511 0.0.0.0:80    0.0.0.0:*  users:(("nginx",...))
+LISTEN 0 128 [::]:19090    [::]:*     users:(("sshd",...))
+LISTEN 0 511 [::]:80       [::]:*     users:(("nginx",...))
 ```
 
 Firewall rules (`sudo iptables -S`, backed by iptables-nft):
@@ -135,26 +131,37 @@ Firewall rules (`sudo iptables -S`, backed by iptables-nft):
 ```text
 -A nixos-fw -i lo -j nixos-fw-accept
 -A nixos-fw -m conntrack --ctstate RELATED,ESTABLISHED -j nixos-fw-accept
--A nixos-fw -p tcp -m tcp --dport 22 -j nixos-fw-accept
 -A nixos-fw -p tcp -m tcp --dport 80 -j nixos-fw-accept
 -A nixos-fw -p tcp -m tcp --dport 443 -j nixos-fw-accept
+-A nixos-fw -p tcp -m tcp --dport 19090 -j nixos-fw-accept
 -A nixos-fw -p icmp -m icmp --icmp-type 8 -j nixos-fw-accept
 -A nixos-fw -j nixos-fw-log-refuse
 -A nixos-fw-refuse -j DROP
 ```
 
-SSH, HTTP (80), HTTPS (443), and ICMP echo are accepted; other inbound traffic
-is dropped. QEMU forwards only guest SSH port 22 to host port 2222.
+SSH (`19090`), HTTP (`80`), HTTPS (`443`), and ICMP echo are accepted; other
+inbound traffic is dropped.
 
 The Nginx default catch-all virtual host returned status `444` for a local HTTP
-probe, and the access log recorded the request in the configured `main` format:
+probe (`curl` reports an empty reply), and the access log recorded the request in
+the configured `main` format:
 
 ```text
-127.0.0.1 - - [28/Nov/2026:13:48:12 +0000] "GET / HTTP/1.1" 444 0 "-" "curl/8.23.0" "-" host="127.0.0.1" request_id=df02bc89c19e9a660a81c3fea5196bbc rt=0.000 uct=- uht=- urt=-
+127.0.0.1 - - [30/Nov/2026:19:03:26 +0000] "GET / HTTP/1.1" 444 0 "-" "curl/8.23.0" "-" host="127.0.0.1" request_id=3de7fc47da4d67f51accb7f48a9393e5 rt=0.000 uct=- uht=- urt=-
 ```
 
-The error log was empty. No monitoring stack is installed; the access and error
-logs are the current monitoring hooks.
+The error log was empty (0 bytes). Fail2ban's default `sshd` jail was active:
+
+```text
+Status for the jail: sshd
+|- Filter
+|  |- Currently failed: 0
+|  |- Total failed: 0
+|  `- Journal matches: _SYSTEMD_UNIT=sshd.service + _COMM=sshd
+`- Actions
+   |- Currently banned: 0
+   |- Total banned: 0
+```
 
 Negative authentication checks:
 
@@ -166,35 +173,39 @@ vmtest@127.0.0.1: Permission denied (publickey).
 The first confirms root SSH login is disabled. The second confirms password
 authentication is disabled.
 
-### 6. Verify the final configuration after removing the temporary test key
+Host-side forward checks:
 
-The temporary key/account were removed, then the final configuration was
-checked and rebuilt:
+```text
+# curl http://127.0.0.1:8080/  (host -> guest :80, catch-all 444)
+curl: (52) Empty reply from server
+http_code=000 exit=52
+
+# curl -k https://127.0.0.1:8443/  (host -> guest :443, no TLS listener yet)
+curl: (35) Send failure: Broken pipe
+http_code=000 exit=35
+```
+
+### 5. Rebuild the final configuration
+
+The temporary key/account were removed (the VM config was restored to the
+`change_me` placeholder key) and the host SSH forward was restored to `19090`.
+The final configuration was then checked and rebuilt:
 
 ```bash
 nix flake check --show-trace
 nix build .#nixosConfigurations.vm.config.system.build.vm
 ```
 
-Results: both commands exited 0. A fresh VM boot from the final configuration
-reached `vm login:` on `ttyS0` and the serial log showed:
-
-```text
-[  OK  ] Started Serial Getty on ttyS0.
-[  OK  ] Reached target Login Prompts.
-[  OK  ] Started Nginx Web Server.
-[  OK  ] Started SSH Daemon.
-[  OK  ] Reached target Multi-User System.
-```
-
-The final configuration has no administrator account or SSH key; the owner
-must add their own before using SSH.
+Results: both commands exited 0. The final configuration has placeholder
+administrator values, so SSH starts but no real login is possible until the
+owner replaces `local.admin.username` and `local.admin.authorizedKeys`.
 
 ## Not run / not verified
 
 - Physical installation on the old computer.
 - Physical hardware configuration, firmware mode, disks, UUIDs, and
   bootloader choice.
+- The opt-in UEFI + systemd-boot VM boot path.
 - Remote deployment over SSH.
 - VPS provisioning.
 - Data storage/backup layout.
@@ -211,7 +222,7 @@ as documented TODOs.
 - [ ] Generate and review `hosts/homeserver/hardware-configuration.nix` on the
       physical machine.
 - [ ] Add the chosen bootloader to `hosts/homeserver/configuration.nix`.
-- [ ] Supply the administrator username and SSH public key.
+- [ ] Replace the placeholder administrator username and SSH public key.
 - [ ] Install with `nixos-install --flake ...#homeserver`.
 - [ ] Verify physical networking, SSH, firewall, and boot after installation.
 - [ ] Plan persistent data storage and backups.

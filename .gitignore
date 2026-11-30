@@ -1,15 +1,31 @@
 # Nix store outputs
 result
+result-*
 
 # VM artifacts
 *.qcow2
 *.vmdk
 *.vmx
+*.img
 vm-efi-vars.fd
+
+# Secrets and local environment files
+id_rsa
+id_ed25519
+*.pem
+*.key
+.env
+.env.*
+!.env.example
 
 # Editor artifacts
 *.swp
 *.swo
+*~
+.direnv/
+.vscode/
+.idea/
+.DS_Store
 
 # Nix flake lock should NOT be ignored
 # flake.lock
