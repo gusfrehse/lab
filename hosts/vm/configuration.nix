@@ -13,8 +13,8 @@
 
   # Bootloader config used when the opt-in boot path is enabled below. The
   # physical host's bootloader is chosen separately after firmware inspection.
-  boot.loader.systemd-boot.enable = true;
-  boot.loader.efi.canTouchEfiVariables = true;
+  boot.loader.systemd-boot.enable = false;
+  boot.loader.efi.canTouchEfiVariables = false;
 
   # Keep the serial console usable for headless development.
   boot.kernelParams = [ "console=ttyS0,115200n8" ];
@@ -37,7 +37,7 @@
       {
         from = "host";
         host.address = "127.0.0.1";
-        host.port = 19090;
+        host.port = 19091;
         guest.port = 19090;
       }
       {
@@ -58,8 +58,8 @@
   # Placeholder administrator so the flake evaluates and the VM builds.
   # Replace both values before real use; the placeholder private key was
   # discarded, so this key cannot be used to log in.
-  local.admin.username = "change_me";
+  local.admin.username = "gus";
   local.admin.authorizedKeys = [
-    "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOI9k6Z/gsOvSPnA8exLQwejB+cor21YzYfCzUv/aP4Q change_me@example.invalid - REPLACE ME"
+    "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPmE+w7RxWUq/dewLpoCd9R443PvzPq0xZ5O9QWgydh6 gus@vesta"
   ];
 }
