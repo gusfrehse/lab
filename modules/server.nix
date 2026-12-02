@@ -7,6 +7,7 @@
     ./ssh.nix
     ./admin.nix
     ./services/nginx.nix
+    ./services/showletra.nix
   ];
 
   nix.gc = {

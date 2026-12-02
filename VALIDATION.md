@@ -261,3 +261,50 @@ The temporary SSH key, `vm.qcow2`, and EFI variable file were removed.
 - [ ] Plan persistent data storage and backups.
 - [ ] Move from 26.11 beta to 26.11 stable when released.
 - [ ] Add a VPS host only when a VPS is actually selected.
+
+## Nginx / Showletra migration (2026-12-01)
+
+Implemented the nginx parity work and the initial Showletra systemd module.
+The migration plan is recorded in `docs/nginx-migration-plan.md`.
+
+Commands run:
+
+```bash
+nix flake check --show-trace
+nix build .#nixosConfigurations.vm.config.system.build.vm
+nix build .#nixosConfigurations.homeserver.config.system.build.toplevel
+```
+
+Results:
+
+- `nix flake check --show-trace`: `all checks passed!`
+- VM build: exit 0.
+- Physical host closure: built
+  `nixos-system-homeserver-26.11.20261130.8ffbc60`.
+- Generated nginx configuration verified:
+  - the default virtual host returns `301 http://coxadoi.do`;
+  - `coxadoi.do` / `www.coxadoi.do` serve `/var/www/coxadoi.do` with
+    `try_files` and an internal `/404.html`;
+  - `showletra.coxadoi.do` proxies `/api/` to `127.0.0.1:3000` and `/` to
+    `127.0.0.1:3001`, with WebSocket upgrade headers on `/api/`.
+- Generated systemd units verified: `showletra-api`, `showletra-web`,
+  `showletra-deploy`, and `showletra-restart`.
+
+VM smoke test (`./result/bin/run-vm-vm`, host forward `127.0.0.1:8080`):
+
+```text
+Host: probe.invalid        -> 301 Location: http://coxadoi.do/
+Host: coxadoi.do           -> 403 (empty /var/www/coxadoi.do in the VM)
+Host: showletra.coxadoi.do -> 502 (Showletra is not deployed in the VM)
+```
+
+The `403` and `502` are expected: the static site repository and the Showletra
+checkout do not exist in the VM.
+
+Not verified yet:
+
+- The first real Showletra deploy (`systemctl start showletra-deploy`), including
+  Bun/native dependency behavior on NixOS;
+- The static site repository clone into `/var/www/coxadoi.do`;
+- HTTPS/ACME;
+- Applying the configuration with `nixos-rebuild` on the physical target.

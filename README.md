@@ -4,8 +4,11 @@ Reproducible, flake-based NixOS configuration for a home server. The result can
 be developed and tested on any system with Nix and QEMU, and the same shared
 modules are used by the physical host and the VM.
 
-The configuration includes Nginx as a minimal web server and reverse-proxy
-entry point. No application services or reverse-proxy upstreams are configured.
+The configuration includes Nginx as the web server and reverse-proxy entry
+point. It serves the static `coxadoi.do` site from `/var/www` and proxies
+`showletra.coxadoi.do` to the Showletra API and web frontend. Showletra itself
+is deployed from its own git repository and runs under systemd; see
+[Showletra](#showletra) below.
 
 ## Repository structure
 
@@ -15,6 +18,8 @@ entry point. No application services or reverse-proxy upstreams are configured.
 ├── flake.lock                        # pinned nixpkgs (commit this file)
 ├── README.md
 ├── VALIDATION.md                     # commands actually run and their results
+├── docs/
+│   └── nginx-migration-plan.md       # plan for the nginx/Showletra migration
 ├── .gitignore
 │
 ├── hosts/
@@ -33,7 +38,8 @@ entry point. No application services or reverse-proxy upstreams are configured.
     ├── ssh.nix                       # OpenSSH, key-only, root login disabled
     ├── admin.nix                     # configurable administrator account
     └── services/
-        ├── nginx.nix                 # safe baseline web server + access logs
+        ├── nginx.nix                 # web server, virtual hosts, access logs
+        ├── showletra.nix             # Showletra API/web systemd services
         └── README.md                 # service-module conventions
 ```
 
@@ -147,19 +153,28 @@ faster than installing a bootloader. Set `virtualisation.useBootLoader = true`
 and `virtualisation.useEFIBoot = true` to test the UEFI + systemd-boot path
 instead. The VM is headless and uses the serial console, so the terminal shows
 the boot log and the `vm login:` prompt. QEMU forwards loopback host ports to
-the guest: `19090`→SSH `19090`, `8080`→HTTP `80`, and `8443`→HTTPS `443`.
+the guest: `19091`→SSH `19090`, `80`→HTTP `80`, and `443`→HTTPS `443`.
+
+Ports 80 and 443 are privileged. Stop any host web server already using them,
+then either run QEMU as root (not recommended) or allow your user to bind
+privileged ports on the development host:
+
+```bash
+sudo sysctl -w net.ipv4.ip_unprivileged_port_start=80
+```
+
+To persist the setting, write it to a sysctl configuration file and reload.
 
 After changing the configuration, rebuild and relaunch:
 
 ```bash
 nix build .#nixosConfigurations.vm.config.system.build.vm
-rm -f vm.qcow2          # start from a clean disk so the new system is booted
 ./result/bin/run-vm-vm
 ```
 
-Removing `vm.qcow2` discards the VM's mutable state. It is necessary for a
-clean test because the disk image is a full installation, not just a live
-image.
+Removing `vm.qcow2` is optional. It discards the VM's mutable state, including
+deployed services and databases, so keep it to preserve Showletra data and the
+static site. Delete it only when you intentionally want a clean disk.
 
 Stop the VM with `Ctrl+C` in the terminal running QEMU, or from inside the
 guest:
@@ -176,24 +191,52 @@ sudo systemctl poweroff
 3. Connect from the host:
 
    ```bash
-   ssh -p 19090 youruser@localhost
+   ssh -p 19091 youruser@localhost
    ```
 
    Use `-i /path/to/private-key` if the key is not in your SSH agent/default
    location.
 
 The NixOS firewall allows guest ports 19090, 80, and 443. QEMU forwards host
-loopback ports `19090`→`19090` (SSH), `8080`→`80` (HTTP), and `8443`→`443`
+loopback ports `19091`→`19090` (SSH), `80`→`80` (HTTP), and `443`→`443`
 (HTTPS). All forwards bind to `127.0.0.1`, so only the host can reach them.
 HTTPS is only useful once a TLS virtual host exists.
 
+### Browser testing against the VM
+
+The VM uses the same HTTP/HTTPS ports as production, so URLs do not need a
+port. Add only the IPv4 loopback entries:
+
+```text
+127.0.0.1 coxadoi.do
+127.0.0.1 showletra.coxadoi.do
+```
+
+Then open:
+
+```text
+http://coxadoi.do/
+http://showletra.coxadoi.do/
+```
+
+Do not add `::1` entries for this test: QEMU forwards only on `127.0.0.1`, so
+an IPv6 connection attempt cannot reach the VM.
+
 ## Nginx
 
-`modules/services/nginx.nix` provides a minimal, safe baseline:
+`modules/services/nginx.nix` provides:
 
 - recommended optimisation, gzip, proxy, and TLS settings are enabled;
 - `server_tokens` is disabled;
-- the default catch-all virtual host rejects unknown hosts with status `444`;
+- the default catch-all virtual host redirects unknown hosts to
+  `http://coxadoi.do` with status `301`;
+- `coxadoi.do` and `www.coxadoi.do` serve static content from
+  `/var/www/coxadoi.do`, with `index.html`, a custom internal `404.html`, and
+  `try_files`;
+- `showletra.coxadoi.do` proxies `/api/` to `http://127.0.0.1:3000/` (prefix
+  stripped) and `/` to `http://127.0.0.1:3001`;
+- `/api/` enables WebSocket upgrades and long proxy timeouts for
+  `/api/join/:room`;
 - TLS defaults are enabled for future virtual hosts, but no certificate or TLS
   listener is configured yet;
 - TCP ports 80 and 443 are opened in the NixOS firewall; router forwarding is
@@ -203,11 +246,78 @@ HTTPS is only useful once a TLS virtual host exists.
 - error logs go to `/var/log/nginx/error.log` at `warn` or higher;
 - NixOS logrotate rotates both logs.
 
-No monitoring stack is installed. Future monitoring can read these logs or add
-a localhost-only status page or exporter when needed. For example,
-`services.nginx.statusPage = true;` adds a localhost-only `nginx_status`
-endpoint when monitoring is introduced. Add real virtual hosts under
-`services.nginx.virtualHosts` only when a service exists.
+NixOS listens on IPv4 and IPv6, and its global `client_max_body_size` default is
+10m. No monitoring stack is installed. Future monitoring can read these logs or
+add a localhost-only status page or exporter when needed.
+
+## Static site
+
+`/var/www/coxadoi.do` is intentionally mutable and is **not** stored in the
+Nix store. The site lives in a separate git repository:
+
+1. Create the repository and push the contents of `/var/www/coxadoi.do`.
+2. Clone it on the target:
+
+   ```bash
+   sudo git clone <site-repo-url> /var/www/coxadoi.do
+   ```
+
+   NixOS creates the directory with a `tmpfiles` rule; remove the empty
+   directory first if the clone refuses to use it.
+
+3. Update it with:
+
+   ```bash
+   sudo git -C /var/www/coxadoi.do pull --ff-only
+   ```
+
+Back up `/var/www/coxadoi.do` separately. A NixOS generation rollback does not
+restore static content.
+
+## Showletra
+
+Showletra is a separate Bun monorepo (`gusfrehse/showletra`) with a Bun API on
+port 3000 and a Next.js frontend on port 3001. It is enabled per host:
+
+```nix
+local.showletra.enable = true;
+```
+
+The module `modules/services/showletra.nix` provides:
+
+- a `showletra` system user/group;
+- a git checkout at `/srv/showletra` and persistent state at
+  `/var/lib/showletra` (SQLite database `showletra.db`);
+- `showletra-api.service` and `showletra-web.service`, which are skipped until
+  the checkout and build artifacts exist;
+- `showletra-deploy.service`, a manual oneshot that pulls, installs, builds,
+  and restarts the services.
+
+The dedicated user is deliberate. Showletra is internet-facing through nginx,
+and the admin account is in `wheel` with passwordless sudo, so running the app
+as the admin would turn an app compromise into root.
+
+The `showletra` repository is public, so the deploy service clones it over
+HTTPS without credentials. Run:
+
+```bash
+sudo systemctl start showletra-deploy
+```
+
+If the repository ever becomes private again, add deploy credentials at that
+point; do not preconfigure them now.
+
+The deploy service runs as the unprivileged `showletra` user and builds with:
+
+```text
+NEXT_PUBLIC_SERVER_URL=showletra.coxadoi.do/api
+NEXT_PUBLIC_HTTP_PROTOCOL=http
+NEXT_PUBLIC_WS_PROTOCOL=ws
+```
+
+When TLS is added, change `local.showletra.httpProtocol` to `https` and
+`wsProtocol` to `wss`, redeploy, and add the ACME configuration. Back up
+`/var/lib/showletra/showletra.db` separately; rollback does not restore it.
 
 ## Applying to the existing machine
 
@@ -362,8 +472,9 @@ databases, media, uploads, or other mutable application data.
   expose (SSH, HTTP/HTTPS, and future services). Add each forwarded port
   deliberately and keep it documented. Changing the SSH port is obscurity, not
   a security control.
-- Nginx is the only service; no application services or reverse-proxy upstreams
-  are configured.
+- Nginx serves the static `coxadoi.do` site and proxies Showletra. Showletra
+  runtime state (`/var/lib/showletra/showletra.db`) and the static site
+  (`/var/www/coxadoi.do`) are mutable data and must be backed up separately.
 - No TLS certificate or dynamic DNS is configured yet.
 - VPS support is documented as a future extension, not implemented.
 

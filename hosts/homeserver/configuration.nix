@@ -21,4 +21,6 @@
   local.admin.authorizedKeys = [
     "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPmE+w7RxWUq/dewLpoCd9R443PvzPq0xZ5O9QWgydh6 gus@vesta"
   ];
+
+  local.showletra.enable = true;
 }

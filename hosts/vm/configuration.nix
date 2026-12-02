@@ -19,6 +19,8 @@
   # Keep the serial console usable for headless development.
   boot.kernelParams = [ "console=ttyS0,115200n8" ];
 
+  local.showletra.enable = true;
+
   virtualisation = {
     # Fast default: boot the kernel directly and reuse the host Nix store.
     # Override both to true to exercise the UEFI + systemd-boot path instead.
@@ -29,7 +31,8 @@
     graphics = lib.mkDefault false;
 
     # Defaults are easy to override from the command line or another module.
-    memorySize = lib.mkDefault 2048;
+    memorySize = lib.mkDefault 4096;
+    diskSize = 8192;
     cores = lib.mkDefault 2;
 
     # QEMU user networking, bound to the host loopback only.
@@ -40,16 +43,19 @@
         host.port = 19091;
         guest.port = 19090;
       }
+      # Bind the same HTTP/HTTPS ports as production so URLs do not need a
+      # port. The host must allow unprivileged binding of 80/443, or QEMU must
+      # run as root. See the README VM section.
       {
         from = "host";
         host.address = "127.0.0.1";
-        host.port = 8080;
+        host.port = 80;
         guest.port = 80;
       }
       {
         from = "host";
         host.address = "127.0.0.1";
-        host.port = 8443;
+        host.port = 443;
         guest.port = 443;
       }
     ];
